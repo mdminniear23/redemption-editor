@@ -1,4 +1,5 @@
 #include "clip_file_internal.h"
+#include "disk_take.h"
 
 namespace replay::clipfile::access
 {
@@ -779,7 +780,8 @@ namespace replay::clipfile
                 {
                     w.Put(chunk.layout);
                     w.Put(chunk.anchor);
-                    w.Blob(chunk.bytes);
+                    w.Count(chunk.bytes.size());
+                    w.Raw(chunk.bytes.data(), chunk.bytes.size());
                     w.Values(chunk.frameTimes);
                     w.Values(chunk.frameOffsets);
                 }
@@ -821,7 +823,17 @@ namespace replay::clipfile
                 {
                     chunk.layout = r.Get<std::uint32_t>();
                     chunk.anchor = r.Get<std::int32_t>();
-                    r.Blob(chunk.bytes.Mutable());
+#ifdef _WIN32
+                    if (disk::source)
+                    {
+                        std::size_t n = 0;
+                        const auto* p = r.BorrowBlob(n);
+                        if (!p) return;
+                        if (n) chunk.bytes.Borrow(disk::View(disk::source, p), n);
+                    }
+                    else
+#endif
+                        r.Blob(chunk.bytes.Mutable());
                     r.Values(chunk.frameTimes);
                     r.Values(chunk.frameOffsets);
                 }
@@ -2015,6 +2027,49 @@ namespace replay::clipfile
             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
     }
 
+    static bool StreamSave(const SaveContext& context, std::uint64_t durationMs,
+        const std::wstring& path, std::string& error, SaveInfo& info)
+    {
+        const auto start = std::chrono::steady_clock::now();
+        const std::filesystem::path target(path), temp(path + L".tmp");
+        std::ofstream file(temp, std::ios::binary | std::ios::trunc);
+        if (!file) { error = "cannot open temporary clip"; return false; }
+        disk::Sink sink(file);
+        Writer writer(sink);
+        writer.Raw(reinterpret_cast<const std::uint8_t*>(kMagic), sizeof(kMagic));
+        writer.Put(kFormatVersion);
+        writer.Put(durationMs);
+        for (const Section& section : kSections)
+        {
+            if (!file) break;
+            if (section.omit && section.omit(context)) continue;
+            writer.Put(section.tag);
+            writer.Put(section.saveVersion ? section.saveVersion(context) : section.version);
+            sink.Begin();
+            section.write(writer, context);
+            sink.End();
+        }
+        const auto size = static_cast<std::streamoff>(file.tellp());
+        file.close();
+        std::error_code ec;
+        if (!file || size <= 0) error = "stream write failed";
+        else if (static_cast<std::uint64_t>(size) > disk::FileLimit) error = "disk take exceeded file limit";
+        else
+        {
+            std::filesystem::rename(temp, target, ec);
+            if (!ec)
+            {
+                info.fileBytes = info.clipBytes = static_cast<std::uint64_t>(size);
+                info.encodeMs = MsSince(start);
+                error.clear();
+                return true;
+            }
+            error = "rename failed: " + ec.message();
+        }
+        std::filesystem::remove(temp, ec);
+        return false;
+    }
+
     static bool SaveUnguarded(
         const Recording& recording,
         const std::vector<pose::PoseRecordExport>& poses,
@@ -2027,6 +2082,9 @@ namespace replay::clipfile
         const SaveOptions& options,
         SaveInfo& info)
     {
+        if (disk::Limit())
+            return StreamSave(SaveContext{recording, poses, camera, Image{imageBase, imageSize}},
+                durationMs, path, error, info);
         auto started = std::chrono::steady_clock::now();
         std::vector<std::uint8_t> bytes;
         if (!Encode(recording, poses, camera, durationMs, imageBase, imageSize, bytes, error))
@@ -2143,10 +2201,11 @@ namespace replay::clipfile
         std::string& error, bool packed)
     {
         constexpr std::uint64_t kMb = 1024 * 1024;
-        if (fileBytes > clipcompress::kMaxClipBytes || clipBytes > clipcompress::kMaxClipBytes)
+        const auto limit = !compressed && disk::Limit() ? disk::FileLimit : clipcompress::kMaxClipBytes;
+        if (fileBytes > limit || clipBytes > limit)
         {
             error = "clip too large (" + std::to_string((compressed ? clipBytes : fileBytes) / kMb) + " MB, the limit is " +
-                std::to_string(clipcompress::kMaxClipBytes / kMb) + " MB)";
+                std::to_string(limit / kMb) + " MB)";
             return false;
         }
         if (availableBytes == 0)
@@ -2236,6 +2295,21 @@ namespace replay::clipfile
                 }
                 if (!CheckLoadBudget(fileBytes, clipBytes, compressed, clipcompress::AvailableMemoryBytes(), error, packed))
                     return false;
+#ifdef _WIN32
+                if (!compressed && disk::Limit())
+                {
+                    file.close();
+                    disk::Borrow mapped(disk::Open(path, fileBytes));
+                    if (!disk::source) { error = "cannot map plain clip"; return false; }
+                    if (info)
+                    {
+                        *info = LoadInfo{};
+                        info->fileBytes = info->clipBytes = fileBytes;
+                    }
+                    return Decode(disk::source.get(), static_cast<std::size_t>(fileBytes), imageBase, imageSize,
+                        recording, poses, camera, durationMs, error, info ? &info->skipped : nullptr);
+                }
+#endif
                 bytes.resize(static_cast<std::size_t>(fileBytes));
                 file.seekg(0);
                 file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));

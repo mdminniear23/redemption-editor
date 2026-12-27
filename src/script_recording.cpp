@@ -2,6 +2,8 @@
 // Split from script.cpp (moved code); shared internals in script_internal.h.
 
 #include "../script_internal.h"
+#include "disk_take.h"
+#include "cutscene_bridge.h"
 
 namespace
 {
@@ -722,7 +724,10 @@ namespace
                 return;
             g_bufferNextBlockAt = now + kBufferBlockMs;
             const std::size_t bytes = RecordingBytes();
-            const std::size_t partBytes = replay::buffercov::ManualPartBytes(g_recConfig.manualMaxMB, 0);
+            const bool diskMode = replay::disk::Limit() != 0;
+            const std::size_t partBytes = diskMode && !replay::disk::pool.Failed()
+                ? replay::disk::Limit() * replay::disk::MiB
+                : replay::buffercov::ManualPartBytes(g_recConfig.manualMaxMB, 0);
             if (timeCap || bytes > partBytes)
             {
                 ++g_manualPart;
@@ -891,7 +896,7 @@ namespace
     replay::clipcompress::worker::Settings CompressSettings()
     {
         replay::clipcompress::worker::Settings settings;
-        settings.automatic = g_recConfig.compressClips;
+        settings.automatic = g_recConfig.compressClips && !replay::disk::Limit();
         settings.days = g_recConfig.compressAfterDays;
         settings.level = g_recConfig.compressLevel;
         settings.format = g_recConfig.compressFormat == 1 ? replay::clipcompress::Format::Zstd : replay::clipcompress::Format::Packed;
@@ -1475,6 +1480,11 @@ namespace
             << ",pose_track=v2_capture"
             << '\n';
         log.flush();
+        if (replay::disk::Limit() && kind == RecordKind::Manual)
+        {
+            replay::disk::pool.Reset(replay::storage::Folder(kClipFolder));
+            log << "DISK_TAKE,limit_mb=" << replay::disk::Limit() << '\n';
+        }
         replay::recorder::Start();
         replay::doors::BeginRecording(g_clip);
         // The clip's world: clock and weather at the start.
@@ -1486,6 +1496,8 @@ namespace
         replay::world::BeginRecording(g_clip, log); // the map state at the start
 
         g_recordKind = kind;
+        if (kind == RecordKind::Manual && replay::cinema::Enabled())
+            replay::cinema::journal.Write(replay::storage::Folder(kClipFolder), 'B', 0);
         replay::pose::fidelity::SetBufferMode(kind == RecordKind::Buffer); // keeps its last 120 s
         g_bufferHeadMs = 0;
         g_bufferPlaces.clear();
@@ -1560,6 +1572,11 @@ namespace
                 << ",trimmed_fx_frames=" << g_bufferTrimmedFx << ",trimmed_fx_tracks=" << g_bufferTrimmedFxTracks << '\n';
         const std::uint64_t stopT2 = replay::prof::Now();
         replay::recorder::Stop(elapsedMs);
+        if (replay::disk::Limit())
+        {
+            if (replay::disk::pool.Failed()) log << "DISK_TAKE,spool_failed=1\n";
+            replay::disk::pool.Reset();
+        }
         const std::uint64_t stopT3 = replay::prof::Now();
         replay::doors::EndRecording(g_clip, log);
         replay::world::EndRecording(g_clip, log);
@@ -1588,8 +1605,13 @@ namespace
             // end in -p1, -p2... like a chain inside the buffer: a split saves part
             // g_manualPart, the stop that ends the chain the next one.
             const int part = g_manualSplitting ? g_manualPart : replay::buffercov::FinalPartNumber(g_manualPart);
-            SaveStoppedRecording(NewClipPath(g_clip.place, part > 0 ? (L"-p" + std::to_wstring(part)).c_str() : L""));
+            const auto path = NewClipPath(g_clip.place, part > 0 ? (L"-p" + std::to_wstring(part)).c_str() : L"");
+            SaveStoppedRecording(path);
+            if (g_recordKind == RecordKind::Manual && replay::cinema::Enabled())
+                replay::cinema::journal.Write(replay::storage::Folder(kClipFolder), 'S', elapsedMs, path);
         }
+        else if (g_recordKind == RecordKind::Manual && replay::cinema::Enabled())
+            replay::cinema::journal.Write(replay::storage::Folder(kClipFolder), 'D', elapsedMs);
         const std::uint64_t stopT5 = replay::prof::Now();
         g_manualInBuffer = false;
         if (!g_manualSplitting)
@@ -2085,6 +2107,13 @@ namespace
             g_gatePauseReasons = 0;
         g_gateReasons = decision.reasons;
         g_gateSignals = signals;
+
+        if (g_recordKind == RecordKind::Manual && replay::cinema::Enabled())
+        {
+            static const auto folder = replay::storage::Folder(kClipFolder);
+            replay::cinema::journal.Write(folder,
+                decision.cutscene && g_recConfig.recordCutscenes && !decision.paused ? 'C' : 'I', nowMs);
+        }
 
         // Spans: hysteresis every tick, spans only while the clock runs.
         g_spanScriptCam.Update((signals & SignalScriptCam) && !(signals & SignalGameplayCam));

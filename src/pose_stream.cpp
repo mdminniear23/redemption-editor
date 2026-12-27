@@ -1,4 +1,5 @@
 #include "pose_stream.h"
+#include "disk_take.h"
 
 #include "profiler.h"
 
@@ -902,6 +903,15 @@ namespace replay::pose
             kind = (m_forceKeyframe || m_chunks.empty() || !m_anchor || !m_encoder.HasAnchor())
                 ? KeyframeKind::Full
                 : KeyframeKind::Relative;
+#ifdef _WIN32
+            if (disk::Limit() && !m_chunks.empty())
+            {
+                auto& closed = m_chunks.back().bytes;
+                if (!closed.Mapped())
+                    if (auto slice = disk::pool.Append(closed.data(), closed.size()))
+                        closed.Borrow(std::move(slice), closed.size());
+            }
+#endif
             m_chunks.emplace_back();
             m_chunks.back().layout = m_layout;
             if (kind == KeyframeKind::Relative)

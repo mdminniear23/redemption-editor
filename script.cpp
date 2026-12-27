@@ -3,6 +3,8 @@
 
 #include "script_internal.h"
 #include "src/reshade_check.h"
+#include "src/cutscene_bridge.h"
+#include "src/record_gate.h"
 
 namespace
 {
@@ -2705,6 +2707,15 @@ void ScriptMain()
             qa.playheadMs = g_transport.PlayheadMs();
             qa.durationMs = g_transport.DurationMs();
             qa.rate = g_transport.Rate();
+            if (replay::cinema::Enabled() && !g_recording)
+            {
+                static const auto folder = replay::storage::Folder(kClipFolder);
+                const bool play = qa.playing && !qa.paused && !qa.scrubbing && !qa.settling &&
+                    !qa.exporting && qa.rate == 1.0 && !g_currentClipPath.empty() &&
+                    replay::gate::SpanAt(g_clip.spans, replay::gate::SpanKind::Cutscene, qa.playheadMs);
+                replay::cinema::journal.Write(folder, play ? 'P' : 'I', qa.playheadMs,
+                    play ? g_currentClipPath : std::wstring{});
+            }
             if (qa.playing && !g_currentClipPath.empty())
                 qa.clip = ClipFileName(g_currentClipPath);
             qa.puppets = &g_puppets;

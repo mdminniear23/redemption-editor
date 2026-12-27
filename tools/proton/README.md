@@ -1,0 +1,71 @@
+# Proton experimental build
+
+This branch restores the Wine speech observer fix. Disk takes and the cutscene audio helper are independent and off by default. UI behavior is unchanged.
+
+## Build and install
+
+From a checkout prepared per [the upstream build guide](../../docs/building.md), with Visual Studio 2022, generated native headers and the Script Hook RDR2 SDK in place, use a Developer Command Prompt.
+
+```bat
+msbuild ReplayProbe.vcxproj /p:Configuration=Release /p:Platform=x64 /m
+```
+
+Back up your installed ASI outside the game directory. With the game closed, replace only RedemptionEditor.asi with the one in bin/Release. Use a matching 1.1.0 main-branch installation. Keep your saves and clips backed up and test in Story Mode. Do not load the old ASI alongside this build.
+
+In the existing RedemptionEditor.ini change the existing keys in place.
+
+```ini
+ReplayBuffer=0
+ManualMaxSeconds=0
+RecordCutscenes=1
+```
+
+For Steam, prepend these variables to your launch options. Keep existing Proton flags and use only one %command%.
+
+```sh
+RE_DISK_MB=3072 RE_CUTSCENE_AUDIO=1 %command%
+```
+
+Use F4 to start and stop a manual take. F4 inside the replay buffer and Shift+F4 still use the original ring. Leave the buffer off while testing.
+
+## Disk takes
+
+RE_DISK_MB accepts 32–3072 MiB. The value replaces ManualMaxMB for standalone manual recording. Recording still splits when the size estimate crosses the target, checked at two-second intervals, or the configured time expires. A spool allocation failure restores the ordinary size threshold. Look for DISK_TAKE in the ASI log.
+
+Closed pose chunks go into temporary 32 MiB mappings in ReplayClips. The game keeps the current chunks, indices, world and event data in memory. At stop the save worker writes one ordinary, uncompressed format-4 clip section by section. This needs space for both the spool and the finished clip. Keep at least 8 GiB free for a 3 GiB take, more for multiple takes. Temporary mappings are not a crash recovery format. Avoid removable or network storage.
+
+Disk mode disables automatic background compression and streams all clip saves uncompressed. Plain files up to 4 GiB can be mapped with this mode enabled. Compressed clips retain the upstream limit. Opening a plain clip still validates every section and decodes poses for validation. The original free-memory check remains, so a large clip may need over three times its file size free to open. Leave disk mode enabled to reopen large takes. Older builds and tools may reject them.
+
+## Linux cutscene audio
+
+This is an external capture workaround for newly recorded clips. It does not repair missing game events. With RDR2 producing sound and before pressing F4, identify its sink input and the monitor of that input's output sink.
+
+```bash
+pactl list sink-inputs
+pactl list short sinks
+pactl list short sources
+```
+
+Use the RDR2 sink input number, not the sink number. Match its Sink field to the output name, then choose the matching .monitor source. Run from the checkout, replacing all three example arguments.
+
+```bash
+python3 tools/proton/cutscene_audio.py "/path/to/ReplayClips" 123 "alsa_output.example.monitor"
+```
+
+Requires Python 3, parec and pacat (Ubuntu package pulseaudio-utils). Keep the helper running for recording and playback. It requests only the selected game stream and buffers up to two seconds in memory. Confirm your PulseAudio or PipeWire server isolates the selected stream with a short test before recording anything private. If the server ignores stream selection, use a dedicated game sink. Restart the helper with the new ID if the game stream changes.
+
+The editor publishes cutscene and playback positions in cutscene.clock. The helper saves stereo PCM beside each clip as NAME.rpclip.cutscene.s16le. Keep the pair together, including when renaming. If the name already exists the new audio stays in a separate .pcm.part file. The helper does not manage clip deletion. Audio is the original mix, including any effects in that stream. It may overlap sounds the editor already replays. Use normal-speed preview and OBS with desktop audio. Pausing, scrubbing, settling and internal video export suppress helper playback. No time stretching or built-in export integration. The first and last samples may be offset by monitor latency.
+
+## Validation
+
+1. Record a short gameplay → cutscene → gameplay take. Check the helper prints Saved, then reopen the clip, listen across both boundaries, pause and seek. Check for missing, repeated or doubled dialogue.
+2. Record past 1 GiB. Stop normally, wait for save completion and restart. Check for a single clip and seek across the old split point. Inspect disk usage, stutter and memory pressure.
+3. Test a throwaway short take with RE_DISK_MB=32 to force rollover. Check both parts and their audio. Restore 3072 afterwards.
+4. Remove both environment variables and restore the original settings to disable both experiments. Keep this build and disk mode available to read large files.
+
+Portable component tests from the repository root follow.
+
+```sh
+g++ -std=c++17 tools/proton/test_disk.cpp -o /tmp/re-test-disk && /tmp/re-test-disk
+python3 tools/proton/test_audio.py
+```

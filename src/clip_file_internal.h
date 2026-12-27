@@ -3,6 +3,7 @@
 #pragma once
 
 #include "clip_file.h"
+#include "stream_sink.h"
 #include "clip_sites.h" // the game addresses written as site ids
 
 #include "camera_marker_shake.h"
@@ -76,14 +77,15 @@ namespace replay::clipfile
         class Writer
         {
         public:
-            explicit Writer(std::vector<std::uint8_t>& out) : m_out(out) {}
+            explicit Writer(std::vector<std::uint8_t>& out) : m_out(&out) {}
+            explicit Writer(disk::Sink& sink) : m_sink(&sink) {}
 
             template <typename T>
             void Put(T value)
             {
                 static_assert(std::is_arithmetic_v<T>, "plain values only");
                 const auto* bytes = reinterpret_cast<const std::uint8_t*>(&value);
-                m_out.insert(m_out.end(), bytes, bytes + sizeof(T));
+                Raw(bytes, sizeof(T));
             }
             void Bool(bool value) { Put<std::uint8_t>(value ? 1u : 0u); }
             void Id(ReplayId id) { Put(id.Packed()); }
@@ -106,7 +108,12 @@ namespace replay::clipfile
                 for (const T& value : values)
                     Put(value);
             }
-            void Raw(const std::uint8_t* data, std::size_t size) { m_out.insert(m_out.end(), data, data + size); }
+            void Raw(const std::uint8_t* data, std::size_t size)
+            {
+                if (!size) return;
+                if (m_sink) m_sink->Write(data, size);
+                else m_out->insert(m_out->end(), data, data + size);
+            }
             void Blob(const std::vector<std::uint8_t>& bytes)
             {
                 Count(bytes.size());
@@ -114,7 +121,8 @@ namespace replay::clipfile
             }
 
         private:
-            std::vector<std::uint8_t>& m_out;
+            std::vector<std::uint8_t>* m_out = nullptr;
+            disk::Sink* m_sink = nullptr;
         };
 
         class Reader
@@ -192,6 +200,14 @@ namespace replay::clipfile
                 }
                 std::memcpy(data, m_data + m_pos, size);
                 m_pos += size;
+            }
+            const std::uint8_t* BorrowBlob(std::size_t& n)
+            {
+                n = Count(1);
+                if (!m_ok || n > m_size - m_pos) { Fail(); return nullptr; }
+                const auto* start = m_data + m_pos;
+                m_pos += n;
+                return start;
             }
             void Blob(std::vector<std::uint8_t>& bytes)
             {

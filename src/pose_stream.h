@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <deque>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -336,34 +337,56 @@ namespace replay::pose
         SharedBytes& operator=(const std::vector<std::uint8_t>& bytes)
         {
             m_bytes = std::make_shared<std::vector<std::uint8_t>>(bytes);
+            m_view.reset();
             return *this;
         }
         SharedBytes& operator=(std::vector<std::uint8_t>&& bytes)
         {
             m_bytes = std::make_shared<std::vector<std::uint8_t>>(std::move(bytes));
+            m_view.reset();
             return *this;
         }
 
-        const std::vector<std::uint8_t>& Get() const { return m_bytes ? *m_bytes : Empty(); }
+        void Borrow(std::shared_ptr<const std::uint8_t> slice, std::size_t n)
+        {
+            auto view = std::make_shared<View>();
+            view->slice = std::move(slice);
+            view->size = n;
+            m_view = std::move(view);
+            m_bytes.reset();
+        }
+        bool Mapped() const { return !!m_view; }
+        const std::vector<std::uint8_t>& Get() const
+        {
+            if (!m_view) return m_bytes ? *m_bytes : Empty();
+            // Legacy vector consumers only. Sampling and saving use data/size.
+            std::call_once(m_view->once, [&] { m_view->copy.assign(data(), data() + size()); });
+            return m_view->copy;
+        }
         operator const std::vector<std::uint8_t>&() const { return Get(); }
-        const std::uint8_t* data() const { return Get().data(); }
-        std::size_t size() const { return Get().size(); }
-        bool empty() const { return Get().empty(); }
+        const std::uint8_t* data() const { return m_view ? m_view->slice.get() : Get().data(); }
+        std::size_t size() const { return m_view ? m_view->size : Get().size(); }
+        bool empty() const { return size() == 0; }
         std::vector<std::uint8_t>::const_iterator begin() const { return Get().begin(); }
         std::vector<std::uint8_t>::const_iterator end() const { return Get().end(); }
-        std::uint8_t operator[](std::size_t index) const { return Get()[index]; }
+        std::uint8_t operator[](std::size_t index) const { return data()[index]; }
         void resize(std::size_t size) { Mutable().resize(size); }
 
         // The bytes for writing, unshared first.
         std::vector<std::uint8_t>& Mutable()
         {
+            if (m_view)
+            {
+                m_bytes = std::make_shared<std::vector<std::uint8_t>>(data(), data() + size());
+                m_view.reset();
+            }
             if (!m_bytes)
                 m_bytes = std::make_shared<std::vector<std::uint8_t>>();
             else if (m_bytes.use_count() > 1)
                 m_bytes = std::make_shared<std::vector<std::uint8_t>>(*m_bytes);
             return *m_bytes;
         }
-        bool SharesWith(const SharedBytes& other) const { return m_bytes && m_bytes == other.m_bytes; }
+        bool SharesWith(const SharedBytes& other) const { return m_view ? m_view == other.m_view : m_bytes && m_bytes == other.m_bytes; }
 
         friend bool operator==(const SharedBytes& a, const SharedBytes& b) { return a.Get() == b.Get(); }
         friend bool operator==(const SharedBytes& a, const std::vector<std::uint8_t>& b) { return a.Get() == b; }
@@ -378,6 +401,14 @@ namespace replay::pose
             static const std::vector<std::uint8_t> empty;
             return empty;
         }
+        struct View
+        {
+            std::shared_ptr<const std::uint8_t> slice;
+            std::size_t size = 0;
+            std::once_flag once;
+            std::vector<std::uint8_t> copy;
+        };
+        std::shared_ptr<View> m_view;
         std::shared_ptr<std::vector<std::uint8_t>> m_bytes;
     };
 
