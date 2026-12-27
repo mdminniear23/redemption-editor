@@ -519,12 +519,8 @@ namespace replay::audio
 
         bool GuardedRead(void* out, const void* source, std::size_t size)
         {
-            // Garbage pointers (below 4 GB, where the game's heaps never are,
-            // or non-canonical) are refused without a fault. A fault is caught
-            // here, but its dispatch runs every vectored handler in the process
-            // first; another mod's CLR handler can overflow the script fiber's
-            // stack on one.
-            return replay::mem::Copy(out, source, size, replay::mem::kGameHeapLowest);
+            // Reject out-of-range pointers before exception dispatch.
+            return replay::mem::Copy(out, source, size, replay::mem::AudioHeapLowest());
         }
     namespace
     {
@@ -700,7 +696,7 @@ namespace replay::audio
         bool GuardedCopy(void* out, const void* source, std::size_t size)
         {
             // See GuardedRead (guarded_memory.h).
-            return replay::mem::Copy(out, source, size, replay::mem::kGameHeapLowest);
+            return replay::mem::Copy(out, source, size, replay::mem::AudioHeapLowest());
         }
 
         void __fastcall ExplosionEnqueueDetour(void* manager, const void* request)

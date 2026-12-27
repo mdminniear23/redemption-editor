@@ -676,7 +676,7 @@ namespace replay::audio
             }
             std::uint64_t back = 0;
             if (!GuardedRead(&back, reinterpret_cast<const void*>(settings), 8) || back != sound ||
-                !replay::mem::InUserRange(settings, 0x270, replay::mem::kGameHeapLowest))
+                !replay::mem::InUserRange(settings, 0x270, replay::mem::AudioHeapLowest()))
             {
                 g_linkBroken.fetch_add(1, std::memory_order_relaxed);
                 return 0;

@@ -6,9 +6,8 @@
 // memory: below 64 KB (the null region) or reaching past the canonical user
 // space. Such a range would always fault, and the exception's dispatch runs
 // every vectored handler in the process first (another mod's CLR handler can
-// overflow the script fiber's stack on one). The audio observer passes a
-// stricter floor (kGameHeapLowest: the game's heaps are never below 4 GB)
-// through the `lowest` argument.
+// overflow the script fiber's stack on one). The audio observer uses AudioHeapLowest() to
+// select the heap floor for the runtime.
 //
 // MSVC: no object with a destructor may live in a function with __try, so
 // these stay plain functions over raw pointers.
@@ -24,6 +23,19 @@ namespace replay::mem
     constexpr std::uintptr_t kLowest = 0x10000;
     constexpr std::uintptr_t kUserEnd = 0x800000000000ull;
     constexpr std::uintptr_t kGameHeapLowest = 0x100000000ull; // audio_observer
+
+    inline std::uintptr_t AudioHeapLowest()
+    {
+        // Wine/Proton may place valid RDR2 speech and sound objects below 4 GiB.
+        // Cache the runtime check and retain the normal range and SEH guards.
+        static const std::uintptr_t floor = []() -> std::uintptr_t {
+            const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+            if (ntdll && GetProcAddress(ntdll, "wine_get_version"))
+                return kLowest;
+            return kGameHeapLowest;
+        }();
+        return floor;
+    }
 
     constexpr bool InUserRange(std::uintptr_t address, std::size_t size, std::uintptr_t lowest = kLowest)
     {
