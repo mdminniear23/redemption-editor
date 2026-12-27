@@ -22,17 +22,24 @@ class Audio:
     def __init__(self, folder):
         self.folder = folder
         self.pending = bytearray()
+        # A pipe read may split a four-byte stereo frame, even while idle.
+        self.phase = 0
         self.tmp = self.pos = self.player = self.playing = None
         self.last = 0.0
         self.recording = False
         self.peak = False
 
     def feed(self, chunk):
-        if self.recording:
-            self.pending.extend(chunk)
-            # Bounded lookback around scene boundaries. Never store gameplay on disk.
-            if len(self.pending) > 2000 * BPM:
-                del self.pending[:(len(self.pending) - 2000 * BPM) // 4 * 4]
+        old_phase = self.phase
+        self.phase = (self.phase + len(chunk)) % 4
+        if self.pos is None:
+            return
+        if not self.pending and old_phase:
+            # The frame began before the cutscene. Skip its remaining bytes.
+            chunk = chunk[4 - old_phase:]
+        self.pending.extend(chunk)
+        if len(self.pending) > 2000 * BPM:
+            del self.pending[:(len(self.pending) - 2000 * BPM + 3) // 4 * 4]
 
     def stop(self):
         if self.player:
@@ -76,10 +83,11 @@ class Audio:
             data = self.pending[:end]
             self.peak = self.peak or any(data)
             self.tmp.write(data)
+            del self.pending[:len(self.pending) // 4 * 4]
         else:
+            self.pending.clear()
             if self.tmp:
                 self.tmp.seek(ms * BPM)
-        del self.pending[:len(self.pending) // 4 * 4]
         self.pos = ms
 
     def play(self, name, ms, now):

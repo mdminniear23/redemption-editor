@@ -63,9 +63,27 @@ The editor publishes cutscene and playback positions in cutscene.clock. The help
 3. Test a throwaway short take with RE_DISK_MB=32 to force rollover. Check both parts and their audio. Restore 3072 afterwards.
 4. Remove both environment variables and restore the original settings to disable both experiments. Keep this build and disk mode available to read large files.
 
-Portable component tests from the repository root follow.
+## Offline development loop
 
-```sh
-g++ -std=c++17 tools/proton/test_disk.cpp -o /tmp/re-test-disk && /tmp/re-test-disk
-python3 tools/proton/test_audio.py
+From the repository root on x86-64 Linux, run the following with Bash, g++ (C++17) and Python 3. The tests use private temporary files and synthetic poses and audio. No game, SDK, sound server or Python packages are needed.
+
+```bash
+bash tools/proton/test.sh
 ```
+
+The default suite compiles the actual pose codec, recording gate, clock writer and section writer. It checks 3,001 frames, two-second keyframe boundaries, 1,000 deterministic seeks and recovery after five bad imports. A sparse hole places pose data beyond the 32-bit file offset boundary. Linux mmap supplies the underlying storage. The test unlinks the file before playback and checks mapping ownership after the track is destroyed. Use a filesystem supporting sparse files for TMPDIR.
+
+Python reads the clock file from the C++ test, including two consecutive takes. It verifies exact audio bytes and gaps with simulated audio packets. Playback tests mock pacat. To iterate on Python alone, use the following command. It skips the C++ clock fixture.
+
+```bash
+python3 -B -m unittest discover -s tools/proton -p 'test_*.py' -v -b
+```
+
+Optional checks include address and undefined behavior sanitizers, and a full write/read test of one 1,100 MiB section. The latter requires 1,356 MiB free in TMPDIR. If /tmp is in RAM, select a directory on the desired SSD.
+
+```bash
+bash tools/proton/test.sh --sanitize
+TMPDIR="$HOME" bash tools/proton/test.sh --large
+```
+
+These tests cover components and their interfaces. They do not launch Wine, exercise the Win32 mapping pool, load a complete .rpclip, measure PipeWire latency or validate game hooks. Use the in-game checks above after changes to those paths.

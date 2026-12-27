@@ -18,7 +18,7 @@ class TestCinema(unittest.TestCase):
         a = self.audio
         a.event("B 0 ", 0)
         a.feed(b"x" * BPM * 3000)
-        self.assertEqual(len(a.pending), 2000 * BPM)
+        self.assertEqual(len(a.pending), 0)
         a.event("C 3000 ", 3)
         a.feed(b"a" * BPM * 50)
         a.event("C 3050 ", 3.05)

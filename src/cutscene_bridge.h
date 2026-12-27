@@ -1,5 +1,7 @@
 #pragma once
+#ifdef _WIN32
 #include <windows.h>
+#endif
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -9,6 +11,7 @@
 // ReplayClips. No IPC waits, game audio hooks or microphone access.
 namespace replay::cinema
 {
+#ifdef _WIN32
     inline bool Enabled()
     {
         static const bool enabled = [] {
@@ -18,16 +21,23 @@ namespace replay::cinema
         return enabled;
     }
 
+#endif
     class Journal
     {
         std::ofstream file;
         char last = 0;
         std::wstring lastPath;
-        ULONGLONG sent = 0;
+        std::uint64_t sent = 0;
     public:
+#ifdef _WIN32
         void Write(const std::wstring& directory, char op, std::uint64_t ms, const std::wstring& path = {})
         {
-            const auto now = GetTickCount64();
+            WriteAt(GetTickCount64(), directory, op, ms, path);
+        }
+#endif
+        void WriteAt(std::uint64_t now, const std::wstring& directory, char op,
+            std::uint64_t ms, const std::wstring& path = {})
+        {
             if (last == op && lastPath == path && (op == 'I' || now - sent < 40)) return;
             if (!file.is_open())
             {
