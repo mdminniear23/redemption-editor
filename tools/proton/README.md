@@ -87,3 +87,16 @@ TMPDIR="$HOME" bash tools/proton/test.sh --large
 ```
 
 These tests cover components and their interfaces. They do not launch Wine, exercise the Win32 mapping pool, load a complete .rpclip, measure PipeWire latency or validate game hooks. Use the in-game checks above after changes to those paths.
+
+## Amethyst override ZIP
+
+In a Visual Studio 2022 Developer Command Prompt with Python 3 and the SDK prepared per the build guide, run these commands from the checkout.
+
+```bat
+git submodule update --init external/reshade
+python tools/proton/build_amethyst.py
+```
+
+The script rebuilds just the ASI with automatic deployment disabled. It checks the x64 DLL header and verifies that bin/Release/RedemptionEditor-Proton-Override.zip contains only RedemptionEditor.asi at its root. To package a binary built elsewhere, use `python3 tools/proton/build_amethyst.py --package-only /path/to/RedemptionEditor.asi`. That option cannot verify which source revision produced the binary.
+
+Keep the matching base editor installed. Import the ZIP into Amethyst for RDR2, make the override win the conflict for RedemptionEditor.asi, and check that only one copy deploys next to RDR2.exe. Disable the override to return to the base ASI. Keep the Linux audio helper in the checkout. The ZIP contains no settings, helper, SDK or editor assets.
